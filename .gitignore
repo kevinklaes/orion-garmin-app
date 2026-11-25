@@ -34,3 +34,4 @@ developer_key*
 # Gas City
 .beads/*
 !.beads/identity.toml
+*.gate.lock*
