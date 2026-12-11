@@ -80,6 +80,14 @@ class DeviceControlView extends WatchUi.View {
         _sentOn = null;
     }
 
+    // Unit tests swap in a fake backend (DeviceControlViewTest). (:debug),
+    // not (:test): a (:test) function would be run as a test case. Release
+    // (-r) builds strip it.
+    (:debug)
+    function setBackendForTest(backend as OrionBackend) as Void {
+        _backend = backend;
+    }
+
     function onLayout(dc as Graphics.Dc) as Void {
     }
 

@@ -111,6 +111,7 @@ source/
   AuthStateTest.mc       # (:test) unit tests
   OrionApiTest.mc        # (:test) unit tests
   PrimarySideTest.mc     # (:test) unit tests
+  DeviceControlViewTest.mc # (:test) unit tests
 resources/
   strings/ strings.xml
   settings/ properties.xml + settings.xml   # api_key, primary_side

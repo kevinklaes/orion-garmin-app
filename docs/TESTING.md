@@ -1,9 +1,10 @@
 # Testing the app yourself
 
 A unit-test suite (`source/AuthStateTest.mc`, `source/OrionApiTest.mc`,
-`source/PrimarySideTest.mc`) covers key format, the stored-state
-classifier and migration, error kinds, the 429 retry decision, messages,
-device-id paths, response parsing and the primary side logic (see
+`source/PrimarySideTest.mc`, `source/DeviceControlViewTest.mc`) covers key
+format, the stored-state classifier and migration, error kinds, the 429
+retry decision, messages, device-id paths, response parsing, the primary
+side logic and SELECT-to-retry on the control view's error screen (see
 [Unit tests](#unit-tests)). Everything else is still
 verified manually, via the Connect IQ simulator or a real device (Connect IQ
 apps aren't easily unit-testable the way a typical backend service is). The
@@ -69,7 +70,7 @@ pgrep -f "ConnectIQ.app/Contents/MacOS/simulator" || "$SDK/connectiq" &
 perl -e 'alarm 150; exec @ARGV' "$SDK/monkeydo" bin/OrionSleep-test.prg fenix7 -t
 ```
 
-A passing run ends with `PASSED (passed=24, failed=0, errors=0)`. **Read the
+A passing run ends with `PASSED (passed=26, failed=0, errors=0)`. **Read the
 result from that last output line, not from the exit code**: `monkeydo -t`
 has been seen to exit 1 for passing and failing runs alike. The `perl alarm`
 wrapper stops a hung run after 150 seconds.
