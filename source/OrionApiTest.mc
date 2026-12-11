@@ -72,8 +72,10 @@ module OrionApiTest {
             logger.error("serial number appears in a path");
             ok = false;
         }
-        if (!OrionApi.BASE_URL.equals("https://api.orionsleep.com")) {
-            logger.error("unexpected base URL");
+        // The host itself is asserted by the AC-01 grep (one definition in
+        // OrionApi.mc); here only that it is https with no trailing slash.
+        if (OrionApi.BASE_URL.find("https://") != 0 || OrionApi.BASE_URL.find("/v1") != null) {
+            logger.error("base URL must be https and must not carry a path");
             ok = false;
         }
         return ok;

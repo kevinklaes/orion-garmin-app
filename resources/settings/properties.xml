@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <properties>
-    <!-- Dev defaults empty — set via Garmin Connect Mobile app settings, or
-         paste the API key here as a phone-side convenience. The OTP
-         verification code itself is never a property: it's ephemeral
-         (requested live, single use) so it's entered on-device in the
-         provisioning flow (oga bead), not stored as static config. -->
+    <!-- The Orion API key. The only way a key gets into the app: the user
+         pastes it into this app's settings in the Garmin Connect app.
+         Device code reads it and never writes it; there is no way to enter
+         a key on the watch. Empty by default. -->
     <property id="api_key" type="string"></property>
-    <property id="phone" type="string"></property>
     <!-- Primary side of the bed: 0 = side A (zone_a), 1 = side B (zone_b).
          Read only through DeviceModel.primaryZoneId(). -->
     <property id="primary_side" type="number">0</property>

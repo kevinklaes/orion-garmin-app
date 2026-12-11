@@ -2,16 +2,14 @@
 <strings>
     <string id="AppName">Orion Sleep</string>
 
-    <!-- Settings labels (oga bead: auth/provisioning UI reads these via
-         Application.Properties, same convention as GarminMerge's
-         github_client_id/github_token/github_owner/github_repo fields) -->
+    <!-- Settings labels, shown in this app's settings in the Garmin Connect
+         app. The API key set there is the only way a key gets into the app
+         (read through Application.Properties; never typed on the watch). -->
     <string id="SettingsTitle">Orion Sleep Settings</string>
     <string id="AuthGroupTitle">Orion Account</string>
-    <string id="AuthGroupDesc">Paste an API key, or enter your phone number to sign in with a verification code</string>
+    <string id="AuthGroupDesc">Create an API key at docs.orionsleep.com/api-keys and paste it here.</string>
     <string id="ApiKeyTitle">API key</string>
-    <string id="ApiKeyPrompt">Long-lived key from app.orionsleep.com/api-keys</string>
-    <string id="PhoneTitle">Phone number</string>
-    <string id="PhonePrompt">Full number with country code, e.g. 15132015808</string>
+    <string id="ApiKeyPrompt">Keys start with os_. Create one at docs.orionsleep.com/api-keys.</string>
     <!-- Primary side setting (oga-ep7) -->
     <string id="BedGroupTitle">Bed</string>
     <string id="PrimarySideTitle">Primary side</string>

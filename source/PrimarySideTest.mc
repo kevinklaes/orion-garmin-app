@@ -136,7 +136,7 @@ module PrimarySideTest {
         var ok = true;
         for (var i = 0; i < orders.size(); i += 1) {
             var view = newControlView();
-            view.onLiveLoaded(null, "network error");
+            view.onLiveLoaded(null, new OrionError(OrionApi.KIND_NETWORK, -104, null));
             if (view.getSelectedZone() != null) {
                 logger.error("a failed load left a zone focused");
                 ok = false;

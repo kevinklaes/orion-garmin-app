@@ -1,12 +1,19 @@
-// Device list view (oga-8m6) — GET /v1/devices, one row per paired topper
-// (name, model, quick on/off glyph). List layout/selection/scroll mirrors
-// GarminMerge's PRListView; input mirrors PRListDelegate (onKey/onSelect/
-// onTap/onSwipe) so button-only and touch devices both work.
+// Device list view (oga-8m6, oga-xb1p) — GET /v1/devices through
+// OrionBackend, one row per bed (name, model, quick on/off glyph from
+// GET /v1/devices/{device_id}, fetched one row at a time). List layout/
+// selection/scroll mirrors GarminMerge's PRListView; input mirrors
+// PRListDelegate (onKey/onSelect/onTap/onSwipe) so button-only and touch
+// devices both work.
 //
-// If the account has exactly one device, this view skips itself entirely
-// and switches straight to DeviceControlView (docs/DESIGN.md: "reasonable
-// to auto-select it... a UX call for the implementer, not a hard
-// requirement").
+// The provisioning check hands over the devices it already fetched
+// (`preloaded`), so the list does not fetch them again. If the account has
+// exactly one device, this view switches straight to DeviceControlView.
+//
+// A 401 from the list or any row fetch goes to the key-rejected screen
+// (OrionSleepApp.handleUnauthorized()). There is no on-device sign-out: the
+// key would be read back from the setting at once. Signing out means
+// clearing the key in the Garmin Connect app (and revoking it at
+// docs.orionsleep.com/api-keys). MENU, START and LAP refresh.
 using Toybox.Graphics;
 using Toybox.Lang;
 using Toybox.System;
@@ -14,7 +21,11 @@ using Toybox.WatchUi;
 
 class DeviceListView extends WatchUi.View {
 
-    private var _auth as OrionAuth;
+    private var _backend as OrionBackend;
+    // Devices the provisioning check fetched, consumed on first show.
+    private var _preloaded as Lang.Array or Null;
+    // True while the per-row state fetches have not reached the last row.
+    private var _rowsPending as Lang.Boolean;
     private var _devices as Lang.Array<OrionDevice>;
     // Per-row on/off summary, populated by sequential live fetches after the
     // list loads: true/false once known, null while unknown/failed. Index
@@ -27,9 +38,11 @@ class DeviceListView extends WatchUi.View {
     private var _autoSelected as Lang.Boolean;
     private var _pendingLiveIdx as Lang.Number;
 
-    function initialize() {
+    function initialize(preloaded as Lang.Array or Null) {
         View.initialize();
-        _auth = new OrionAuth();
+        _backend = new OrionBackend();
+        _preloaded = preloaded;
+        _rowsPending = false;
         _devices = [] as Lang.Array<OrionDevice>;
         _liveOn = [] as Lang.Array<Lang.Boolean or Null>;
         _selected = 0;
@@ -44,9 +57,23 @@ class DeviceListView extends WatchUi.View {
     }
 
     function onShow() as Void {
+        var preloaded = _preloaded;
+        if (preloaded != null) {
+            _preloaded = null;
+            onDevicesLoaded(preloaded, null);
+            return;
+        }
         if (_devices.size() == 0 && _loading && !_autoSelected) {
             refresh();
+        } else if (_rowsPending) {
+            // Coming back from the control view: finish the row glyphs.
+            fetchLiveState(_pendingLiveIdx);
         }
+    }
+
+    // Stops the per-row fetches (also when the control view is pushed).
+    function onHide() as Void {
+        _backend.cancel();
     }
 
     function onUpdate(dc as Graphics.Dc) as Void {
@@ -120,7 +147,7 @@ class DeviceListView extends WatchUi.View {
         }
 
         dc.setColor(Graphics.COLOR_DK_GRAY, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(width / 2, height - 22, Graphics.FONT_XTINY, "SELECT open · MENU sign out", Graphics.TEXT_JUSTIFY_CENTER);
+        dc.drawText(width / 2, height - 22, Graphics.FONT_XTINY, "SELECT open", Graphics.TEXT_JUSTIFY_CENTER);
     }
 
     private function onOffGlyph(idx as Lang.Number) as Lang.String {
@@ -142,14 +169,20 @@ class DeviceListView extends WatchUi.View {
     function refresh() as Void {
         _loading = true;
         _error = null;
+        _rowsPending = false;
         WatchUi.requestUpdate();
-        _auth.listDevices(method(:onDevicesLoaded));
+        // Nothing after the _backend call: the callback may already have run.
+        _backend.listDevices(method(:onDevicesLoaded));
     }
 
-    function onDevicesLoaded(result as Lang.Object or Null, error as Lang.String or Null) as Void {
+    function onDevicesLoaded(result as Lang.Object or Null, error as OrionError or Null) as Void {
         _loading = false;
         if (error != null) {
-            _error = error;
+            if (error.isUnauthorized()) {
+                getApp().handleUnauthorized();
+                return;
+            }
+            _error = error.message();
             _devices = [] as Lang.Array<OrionDevice>;
             WatchUi.requestUpdate();
             return;
@@ -181,17 +214,24 @@ class DeviceListView extends WatchUi.View {
         }
     }
 
-    // Sequential per-row live fetch (OrionAuth only tracks one in-flight
-    // call at a time) so the list can show a real on/off glyph per row.
+    // Sequential per-row state fetch (the backend runs one call at a time)
+    // so the list can show a real on/off glyph per row.
     private function fetchLiveState(idx as Lang.Number) as Void {
         if (idx >= _devices.size()) {
+            _rowsPending = false;
             return;
         }
+        _rowsPending = true;
         _pendingLiveIdx = idx;
-        _auth.getLiveDevice(_devices[idx].serialNumber, method(:onLiveStateLoaded));
+        _backend.getDeviceState(_devices[idx].id, method(:onLiveStateLoaded));
     }
 
-    function onLiveStateLoaded(result as Lang.Object or Null, error as Lang.String or Null) as Void {
+    function onLiveStateLoaded(result as Lang.Object or Null, error as OrionError or Null) as Void {
+        if (error != null && error.isUnauthorized()) {
+            _rowsPending = false;
+            getApp().handleUnauthorized();
+            return;
+        }
         var idx = _pendingLiveIdx;
         if (idx < _liveOn.size()) {
             if (result != null && result instanceof Lang.Dictionary) {
@@ -278,12 +318,6 @@ class DeviceListView extends WatchUi.View {
         }
     }
 
-    function signOut() as Void {
-        OrionAuth.clearStoredToken();
-        var view = new ProvisioningView();
-        WatchUi.switchToView(view, new ProvisioningDelegate(view), WatchUi.SLIDE_IMMEDIATE);
-    }
-
     private function ensureSelectionVisible(visibleRows as Lang.Number) as Void {
         if (_selected < _scrollOffset) {
             _scrollOffset = _selected;
@@ -326,10 +360,7 @@ class DeviceListDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onMenu() as Lang.Boolean {
-        var menu = new WatchUi.Menu2({ :title => "Orion Sleep" });
-        menu.addItem(new WatchUi.MenuItem("Refresh", null, :refresh, null));
-        menu.addItem(new WatchUi.MenuItem("Sign out", null, :signout, null));
-        WatchUi.pushView(menu, new DeviceListMenuDelegate(_view), WatchUi.SLIDE_LEFT);
+        _view.refresh();
         return true;
     }
 
@@ -351,7 +382,6 @@ class DeviceListDelegate extends WatchUi.BehaviorDelegate {
             return onMenu();
         } else if (key == WatchUi.KEY_ESC) {
             System.exit();
-            return true;
         }
         return false;
     }
@@ -373,7 +403,6 @@ class DeviceListDelegate extends WatchUi.BehaviorDelegate {
 
     function onBack() as Lang.Boolean {
         System.exit();
-        return true;
     }
 
     function onTap(evt as WatchUi.ClickEvent) as Lang.Boolean {
@@ -393,29 +422,5 @@ class DeviceListDelegate extends WatchUi.BehaviorDelegate {
             return true;
         }
         return false;
-    }
-}
-
-class DeviceListMenuDelegate extends WatchUi.Menu2InputDelegate {
-
-    private var _view as DeviceListView;
-
-    function initialize(view as DeviceListView) {
-        Menu2InputDelegate.initialize();
-        _view = view;
-    }
-
-    function onSelect(item as WatchUi.MenuItem) as Void {
-        var id = item.getId();
-        WatchUi.popView(WatchUi.SLIDE_IMMEDIATE);
-        if (id == :refresh) {
-            _view.refresh();
-        } else if (id == :signout) {
-            _view.signOut();
-        }
-    }
-
-    function onBack() as Void {
-        WatchUi.popView(WatchUi.SLIDE_RIGHT);
     }
 }

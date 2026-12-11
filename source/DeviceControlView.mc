@@ -1,7 +1,7 @@
-// Device control view (oga-8m6) — per zone power toggle + temperature
-// adjust, via GET/PUT /v1/devices/{serial_number}/live
-// (update_live_device_zones -- the canonical control primitive per api.py's
-// docstring). One zone shown at a time; UP/DOWN (or swipe up/down) adjust
+// Device control view (oga-8m6, oga-xb1p) — per zone power toggle +
+// temperature adjust, through OrionBackend: state from
+// GET /v1/devices/{device_id}, writes with PUT /v1/devices/{device_id}/zones
+// (the device's id, never its serial number). One zone shown at a time; UP/DOWN (or swipe up/down) adjust
 // its temperature, SELECT (or tap) toggles its power, and — when a device
 // has more than one zone — swipe left/right or the page keys switch which
 // zone is focused. Mirrors GarminMerge's PRDetailView structure (view +
@@ -15,9 +15,14 @@
 // (the last on/temp the server reported, in _confirmed by zone id); a zone is
 // sent when the two differ. A failed send puts the confirmed value back on
 // screen unless the user changed it again during the send. Only one request
-// (PUT or GET) is handed to OrionAuth at a time; sendNextIfIdle() is the only
-// sender of updates. START/LAP refresh is ignored while a change is waiting
-// or a request is in flight.
+// (PUT or GET) is handed to OrionBackend at a time; sendNextIfIdle() is the
+// only sender of updates. START/LAP refresh is ignored while a change is
+// waiting or a request is in flight.
+//
+// Errors arrive as OrionError. A 401 from a read or a write goes to the
+// key-rejected screen (OrionSleepApp.handleUnauthorized()). On the
+// full-screen error, SELECT / ENTER / tap retry the read (onConfirm(),
+// oga-8eg, oga-x91); otherwise they toggle power.
 using Toybox.Graphics;
 using Toybox.Lang;
 using Toybox.System;
@@ -32,7 +37,7 @@ class DeviceControlView extends WatchUi.View {
     private const QUIET_PERIOD_MS = 1000;
 
     private var _device as OrionDevice;
-    private var _auth as OrionAuth;
+    private var _backend as OrionBackend;
     private var _zones as Lang.Array<OrionZone>;
     private var _selectedZone as Lang.Number;
     // The primary side is applied once per view, on the first load that
@@ -49,7 +54,7 @@ class DeviceControlView extends WatchUi.View {
     // Last on/temp the server reported, by zone id. Separate objects from the
     // ones in _zones, which hold the values shown on screen.
     private var _confirmed as Lang.Dictionary<Lang.String, OrionZone>;
-    // True from handing any request (PUT or GET) to _auth until its callback.
+    // True from handing any request (PUT or GET) to _backend until its callback.
     private var _inFlight as Lang.Boolean;
     // What the in-flight PUT carried. Null means the field was not sent.
     private var _sentZoneId as Lang.String;
@@ -59,7 +64,7 @@ class DeviceControlView extends WatchUi.View {
     function initialize(device as OrionDevice) {
         View.initialize();
         _device = device;
-        _auth = new OrionAuth();
+        _backend = new OrionBackend();
         _zones = [] as Lang.Array<OrionZone>;
         _selectedZone = 0;
         _primaryApplied = false;
@@ -177,8 +182,11 @@ class DeviceControlView extends WatchUi.View {
         }
     }
 
+    // A waiting batch is handed to the network first, then the reply is
+    // dropped (fire-and-forget on exit, as before) along with any retry.
     function onHide() as Void {
         flushPending();
+        _backend.cancel();
     }
 
     // START/LAP is ignored while a temperature batch is waiting, a change is
@@ -193,15 +201,19 @@ class DeviceControlView extends WatchUi.View {
         _error = null;
         _status = "";
         WatchUi.requestUpdate();
-        // Nothing after the _auth call: the callback may already have run.
-        _auth.getLiveDevice(_device.serialNumber, method(:onLiveLoaded));
+        // Nothing after the _backend call: the callback may already have run.
+        _backend.getDeviceState(_device.id, method(:onLiveLoaded));
     }
 
-    function onLiveLoaded(result as Lang.Object or Null, error as Lang.String or Null) as Void {
+    function onLiveLoaded(result as Lang.Object or Null, error as OrionError or Null) as Void {
         _loading = false;
         _inFlight = false;
         if (error != null) {
-            _error = error;
+            if (error.isUnauthorized()) {
+                getApp().handleUnauthorized();
+                return;
+            }
+            _error = error.message();
             WatchUi.requestUpdate();
             return;
         }
@@ -243,6 +255,16 @@ class DeviceControlView extends WatchUi.View {
         WatchUi.requestUpdate();
     }
 
+    // SELECT / ENTER / tap: retry the read while the full-screen error is
+    // showing (the "SELECT to retry" hint), otherwise toggle power.
+    function onConfirm() as Void {
+        if (_error != null && !_loading) {
+            refresh();
+            return;
+        }
+        togglePower();
+    }
+
     // Power taps are never batched. The tap shows at once and ends any quiet
     // period, so a waiting temperature for the zone travels in the same PUT
     // (REQ-009). With a request in flight it is sent when that one returns.
@@ -269,7 +291,7 @@ class DeviceControlView extends WatchUi.View {
     }
 
     // Changes the shown value only and restarts the quiet period. Never
-    // calls _auth and is never blocked by a request in flight.
+    // calls _backend and is never blocked by a request in flight.
     private function adjustTemp(delta as Lang.Float) as Void {
         if (_loading || _error != null) {
             return;
@@ -312,7 +334,7 @@ class DeviceControlView extends WatchUi.View {
         sendNextIfIdle();
     }
 
-    // The only caller of updateLiveDeviceZones(). Sends the first zone whose
+    // The only caller of setZones(). Sends the first zone whose
     // shown values differ from its confirmed values, one zone per request,
     // and only when no request is in flight (REQ-011).
     private function sendNextIfIdle() as Void {
@@ -345,17 +367,21 @@ class DeviceControlView extends WatchUi.View {
             _inFlight = true;
             _status = "Updating…";
             WatchUi.requestUpdate();
-            // Nothing after the _auth call: the callback may already have run.
-            _auth.updateLiveDeviceZones(_device.serialNumber, [body], method(:onUpdateDone));
+            // Nothing after the _backend call: the callback may already have run.
+            _backend.setZones(_device.id, [body], method(:onUpdateDone));
             return;
         }
     }
 
-    function onUpdateDone(result as Lang.Object or Null, error as Lang.String or Null) as Void {
+    function onUpdateDone(result as Lang.Object or Null, error as OrionError or Null) as Void {
         _inFlight = false;
+        if (error != null && error.isUnauthorized()) {
+            getApp().handleUnauthorized();
+            return;
+        }
         if (error != null) {
             revertSentFields();
-            _status = "Error: " + error;
+            _status = "Error: " + error.message();
         } else {
             adoptServerZones(result);
             _status = "";
@@ -547,7 +573,7 @@ class DeviceControlDelegate extends WatchUi.BehaviorDelegate {
             _view.decreaseTemp();
             return true;
         } else if (key == WatchUi.KEY_ENTER) {
-            _view.togglePower();
+            _view.onConfirm();
             return true;
         } else if (key == WatchUi.KEY_START || key == WatchUi.KEY_LAP) {
             _view.refresh();
@@ -559,7 +585,7 @@ class DeviceControlDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onSelect() as Lang.Boolean {
-        _view.togglePower();
+        _view.onConfirm();
         return true;
     }
 
@@ -576,7 +602,7 @@ class DeviceControlDelegate extends WatchUi.BehaviorDelegate {
     }
 
     function onTap(evt as WatchUi.ClickEvent) as Lang.Boolean {
-        _view.togglePower();
+        _view.onConfirm();
         return true;
     }
 
