@@ -123,7 +123,10 @@ jobs:
         if: ${{ always() }}
         run: rm -f developer_key.der developer_key.pem
 
-      - uses: actions/upload-artifact@v7.0.2
+      # Forgejo 15's artifact API is the v3 protocol: upload/download-artifact
+      # v4+ fail with GHESNotSupportedError. The -node20 v3 tags run on our
+      # runners; keep both actions on v3 until Forgejo supports v4.
+      - uses: actions/upload-artifact@v3.2.2-node20
         with:
           name: ${{ steps.key.outputs.publishable == 'true' && 'OrionSleep-iq' || 'OrionSleep-iq-NOT-PUBLISHABLE' }}
           path: bin/OrionSleep.iq
@@ -142,7 +145,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@v3.1.0-node20
         with:
           name: OrionSleep-iq
           path: dist
