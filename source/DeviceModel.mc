@@ -1,9 +1,10 @@
 // Device + zone models for the device list/control UI (oga-8m6).
 //
-// Parses the JSON shapes documented on api.py's list_devices()/
-// get_live_device()/update_live_device_zones() docstrings. `serialNumber`
-// (not the UUID `id`) is what every live/control call keys on -- see
-// OrionClient's CRITICAL comment; `id` is kept only for display/dedup.
+// Parses the official Orion API shapes (docs.orionsleep.com/api):
+// GET /v1/devices items, and the zones in GET /v1/devices/{device_id} and
+// the PUT /v1/devices/{device_id}/zones reply. `id` (the device id) is what
+// every state and control path uses; `serialNumber` is display-only and may
+// be "" when the API leaves it out.
 using Toybox.Application;
 using Toybox.Lang;
 
@@ -49,14 +50,14 @@ class OrionZone {
 
 module DeviceModel {
 
-    // GET /v1/devices item -> OrionDevice. Returns null if serial_number is
-    // missing -- a device we can never control is not worth listing.
+    // GET /v1/devices item -> OrionDevice. Returns null without a string
+    // `id`: a device that cannot be addressed is not worth listing.
     function fromDeviceJson(item as Lang.Dictionary) as OrionDevice or Null {
-        var serialNumber = stringOrNull(item.get("serial_number"));
-        if (serialNumber == null) {
+        var id = stringOrNull(item.get("id"));
+        if (id == null || (id as Lang.String).length() == 0) {
             return null;
         }
-        var id = stringOrDefault(item.get("id"), serialNumber);
+        var serialNumber = stringOrDefault(item.get("serial_number"), "");
         var name = stringOrDefault(item.get("name"), "Orion Bed");
         var model = stringOrDefault(item.get("model"), "");
 
@@ -87,7 +88,7 @@ module DeviceModel {
             }
         }
 
-        return new OrionDevice(id, serialNumber, name, model, tempMin, tempMax, zoneIds);
+        return new OrionDevice(id as Lang.String, serialNumber, name, model, tempMin, tempMax, zoneIds);
     }
 
     function devicesFromArray(items as Lang.Array) as Lang.Array<OrionDevice> {
@@ -104,8 +105,10 @@ module DeviceModel {
         return devices;
     }
 
-    // GET/PUT .../live unwrapped response -> per-zone on/off + temp.
-    // Shape: {"serial_number", "zones": [{"id","on","temp"}, ...], "status": {...}}.
+    // Device state (GET /v1/devices/{device_id}) or the zones reply
+    // (PUT /v1/devices/{device_id}/zones) -> per-zone on/off + target temp
+    // in °C. Shape: {"zones": [{"id","temp","on"}, ...], ...}; other fields
+    // (status, water_fill, success) are ignored.
     function zonesFromLiveJson(data as Lang.Dictionary) as Lang.Array<OrionZone> {
         var zones = [] as Lang.Array<OrionZone>;
         var raw = data.get("zones");
