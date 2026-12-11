@@ -1,0 +1,156 @@
+name: Build Connect IQ app
+
+# Builds the signed Connect IQ store package (bin/OrionSleep.iq, every product
+# in manifest.xml, one `monkeyc -e -r`) on every PR, every push to main and on
+# manual dispatch, and publishes it as a Forgejo release asset on a pushed v*
+# tag. Both jobs run on the runner class in the repo variable
+# CI_RUNS_ON_BUILD (a JSON list); there is deliberately no literal fallback.
+#
+# Inputs, by name only:
+#   - secret CIQ_DEVICES_TOKEN: read token for kevinklaes/connectiq-devices,
+#     the device definitions (.github/scripts/fetch-devices.sh).
+#   - secret GARMIN_DEVELOPER_KEY_BASE64: base64 of the developer signing key
+#     (.github/scripts/developer-key.sh). Without it, PR/main/dispatch builds
+#     sign with a throwaway key and upload OrionSleep-iq-NOT-PUBLISHABLE; a
+#     tag build fails before compiling.
+#   - variable CIQ_SDK_URL (optional): direct SDK zip, skipping the public
+#     sdks.json lookup (.github/scripts/download-sdk.sh).
+# CI never uses a Garmin account login.
+#
+# Release rule: the release job runs only for a pushed refs/tags/v* whose
+# build used the real key. It creates or reuses the release for the tag and
+# attaches OrionSleep-<tag>.iq, replacing an asset of that name
+# (.github/scripts/publish-release.sh).
+#
+# The SDK cache is skipped on tags, so a published .iq is always built from a
+# freshly downloaded SDK (cache poisoning). It uses the split
+# actions/cache/restore + actions/cache/save actions rather than actions/cache,
+# which zizmor flags in any workflow with a tag trigger. Cache trouble never
+# fails the build.
+#
+# On the GitHub push-mirror CI_RUNS_ON_BUILD is unset, so runs there error;
+# releases are Forgejo-only.
+#
+# After editing this file, run `gh actions-lock` from the repository root and
+# commit the workflow together with actions.lock.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  # Keep in sync with the locally installed SDK (docs/TESTING.md).
+  CIQ_SDK_VERSION: "9.2.0"
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_BUILD) }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      publishable: ${{ steps.key.outputs.publishable }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check runner tools
+        run: |
+          missing=""
+          for tool in curl jq unzip git openssl base64; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::required tool '$tool' is not installed on this runner"
+              missing="$missing $tool"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore Connect IQ SDK cache
+        id: sdk-cache
+        # Release builds never restore a cache: the published .iq is built from
+        # a freshly downloaded SDK. Cache trouble never fails the build.
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ciq-sdk
+          key: ciq-sdk-${{ env.CIQ_SDK_VERSION }}-linux
+
+      - name: Download Connect IQ SDK
+        if: ${{ steps.sdk-cache.outputs.cache-hit != 'true' }}
+        env:
+          CIQ_SDK_URL: ${{ vars.CIQ_SDK_URL }}
+        run: .github/scripts/download-sdk.sh
+
+      - name: Save Connect IQ SDK cache
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && steps.sdk-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ciq-sdk
+          key: ciq-sdk-${{ env.CIQ_SDK_VERSION }}-linux
+
+      - name: Fetch device definitions
+        env:
+          CIQ_DEVICES_TOKEN: ${{ secrets.CIQ_DEVICES_TOKEN }}
+        run: .github/scripts/fetch-devices.sh
+
+      - name: Write developer key
+        id: key
+        env:
+          GARMIN_DEVELOPER_KEY_BASE64: ${{ secrets.GARMIN_DEVELOPER_KEY_BASE64 }}
+        run: .github/scripts/developer-key.sh
+
+      - name: Build signed .iq store package (all manifest products)
+        run: |
+          mkdir -p bin
+          ciq-sdk/bin/monkeyc -e -r -f monkey.jungle -o bin/OrionSleep.iq -y developer_key.der -w
+
+      - name: Delete developer key
+        if: ${{ always() }}
+        run: rm -f developer_key.der developer_key.pem
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ steps.key.outputs.publishable == 'true' && 'OrionSleep-iq' || 'OrionSleep-iq-NOT-PUBLISHABLE' }}
+          path: bin/OrionSleep.iq
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build.outputs.publishable == 'true' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON_BUILD) }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: OrionSleep-iq
+          path: dist
+
+      - name: Publish Forgejo release
+        env:
+          TAG: ${{ github.ref_name }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ github.token }}
+        run: .github/scripts/publish-release.sh dist/OrionSleep.iq
