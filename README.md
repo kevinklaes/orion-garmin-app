@@ -47,8 +47,41 @@ monkeyc \
 Or use the Monkey C VS Code extension: **Build for Device** → pick a target
 from `manifest.xml`'s `<iq:products>`.
 
-Builds are local only: there is no CI build. Build and upload to the Connect IQ
-store from your own machine.
+### CI
+
+`.github/workflows/build.yml` runs on every pull request, every push to `main`
+and on manual dispatch, on the runner class in the repo variable
+`CI_RUNS_ON_BUILD`. It builds one signed `.iq` for every product in
+`manifest.xml` with Connect IQ SDK 9.2.0 and uploads it as the `OrionSleep-iq`
+artifact, kept 14 days.
+
+Inputs, by name only:
+
+- secret `CIQ_DEVICES_TOKEN`: read token for `kevinklaes/connectiq-devices`,
+  which holds the device definitions;
+- secret `GARMIN_DEVELOPER_KEY_BASE64`: the signing key;
+- variable `CIQ_SDK_URL` (optional): overrides the SDK download.
+
+Without the key secret, pull request and `main` builds sign with a throwaway
+key and the artifact is named `OrionSleep-iq-NOT-PUBLISHABLE`: never upload
+that one. CI never uses a Garmin account login. A new product in
+`manifest.xml` also needs its definition added to `connectiq-devices`, or CI
+fails and lists the missing product.
+
+Lint (`.github/workflows/lint-actions.yml`) runs zizmor and the `actions.lock`
+check on the runner class in `CI_RUNS_ON`.
+
+### Releasing
+
+1. On an up-to-date `main`, tag and push:
+   `git tag v<x.y.z> && git push origin v<x.y.z>`.
+2. When the `build` run for the tag is green, open the Forgejo release
+   `v<x.y.z>` and download `OrionSleep-v<x.y.z>.iq`.
+3. Upload it at the Garmin developer site (see
+   [docs/STORE_PUBLICATION.md](docs/STORE_PUBLICATION.md)).
+
+A tag build fails if the signing-key secret is missing. Re-running it replaces
+the release asset.
 
 ## Project layout
 

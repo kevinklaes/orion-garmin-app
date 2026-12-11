@@ -42,10 +42,14 @@ pattern (see [docs/DESIGN.md](DESIGN.md#store-publication)).
 
 ## Export
 
+The normal source of the `.iq` is the CI release asset: tag `v<x.y.z>` on
+`main` and download `OrionSleep-v<x.y.z>.iq` from the Forgejo release (see
+[README.md](../README.md#releasing)). It is already signed with the real
+developer key. The VS Code steps below are the fallback.
+
 1. In VS Code with the Monkey C extension: **Monkey C: Export Project**.
 2. Choose an output folder; this produces the `.iq` file bundling binaries
-   for every product listed in `<iq:products>` (`fenix7`, `venu3`,
-   `edge840`, `edge1040`).
+   for every product in `<iq:products>`.
 3. Sign with the same developer key used for device/simulator builds
    (`-y /path/to/developer_key.der` — see [README.md](../README.md#build)).
 
