@@ -30,13 +30,13 @@ pattern (see [docs/DESIGN.md](DESIGN.md#store-publication)).
       Store submission needs real branded artwork sized correctly per
       product, not a scaled placeholder). Re-check exact per-product sizes
       against the current SDK's device reference before finalizing.
-- [ ] **Permissions justified** — `Communications` only, used for Orion REST
-      API calls (`Communications.makeWebRequest` to `api1.orionbed.com`) to
-      fetch device/live state and send power/temperature control commands.
+- [ ] **Permissions justified** — `Communications` only, used for Orion's
+      official API (`Communications.makeWebRequest` to `api.orionsleep.com`)
+      to list beds, read their state and send power/temperature changes.
       No Position, Sensor, or Sensor History permissions are requested.
 - [ ] **Privacy policy** — required because the app uses `Communications` to
-      handle an Orion account credential (API key or phone+OTP-derived
-      access/refresh token) and live bed state. See
+      handle an Orion account credential (an Orion API key, set by the user
+      in the Garmin Connect app) and live bed state. See
       [PRIVACY.md](../PRIVACY.md); host it at a public URL before
       submission and link it from the store listing.
 
@@ -66,38 +66,37 @@ developer key. The VS Code steps below are the fallback.
 
 ## Drafted store listing
 
-**Short description** (≤80 chars-ish, store-dependent limit):
+This block is the single source for the listing text: paste it into the
+Developer Portal as is, and copy it verbatim into the release PR as "Store
+listing text to paste".
 
-> Control your Orion Sleep smart mattress topper from your wrist or bars.
+```text
+Short description:
+Control your Orion Sleep smart mattress topper from your wrist or bars.
 
-**Long description:**
+Long description:
+Orion Sleep puts control of your smart mattress topper on your Garmin device. See your beds, check each zone's power and temperature, and adjust them from your watch or Edge.
 
-> Orion Sleep puts control of your smart mattress topper on your Garmin
-> device. See your paired beds, check each zone's power and temperature,
-> and adjust them without reaching for your phone.
->
-> - Device list showing all beds paired to your Orion account, with a
->   quick on/off glance per bed
-> - Per-zone control: toggle power and adjust temperature in real time
-> - Works across watch and Edge devices — button or touch input, whichever
->   your device supports
-> - Sign in with your Orion API key, or with your phone number and a
->   one-time verification code — no typing long tokens on the bezel
->
-> Configure your Orion account once, then check and adjust your bed from
-> your watch face or handlebars.
+- Device list showing every bed on your Orion account, with a quick on/off glance per bed
+- Per-zone control: toggle power and adjust temperature
+- Opens on your side of the bed (set "Primary side" in the app's settings)
+- Works across watch and Edge devices, with button or touch input
+
+Sign in with an Orion API key set from the Garmin Connect app: create a key at docs.orionsleep.com/api-keys, then paste it into Orion Sleep's settings in the Garmin Connect app. There is nothing to type on the watch. Keys start with os_.
+
+Updating from an earlier version? Orion Sleep now uses Orion's official API, which accepts only API keys, so set an API key once as described above. The app shows how when it opens.
+```
 
 **Keywords:** smart mattress, sleep, bed control, temperature, home,
 climate, iot
 
-**Screenshots needed** (not yet captured — blocked on multi-device-family
-verification (oga-p8a) so screens can be captured against confirmed-working
-builds; see [docs/DESIGN.md](DESIGN.md#screens)):
+**Screenshots needed** (not yet captured; see
+[docs/DESIGN.md](DESIGN.md#screens)):
 - Device list view (populated with real paired beds, not empty/loading
   state)
 - Device control view showing a zone's power state and temperature
-- Sign-in / provisioning view (method picker: API key vs. phone+OTP)
-- OTP code-entry screen
+- Provisioning screen (first-run: where to create the key and where to
+  paste it)
 - One watch-family screenshot (round display) and one Edge-family
   screenshot (rectangular display), to show the multi-device-family layout
 
@@ -108,3 +107,8 @@ field — version numbers are tracked per-upload in the Developer Portal, not
 in `manifest.xml`. Increment the version there on each store submission and
 keep a matching note in this file or a CHANGELOG for traceability once
 publishing begins.
+
+**0.2.0** is the first upload that uses Orion's official API
+(`api.orionsleep.com`) and API-key-only sign-in, with the listing text
+above. Store users on 0.0.2 see an upgrade screen once, asking them to set
+an API key in the Garmin Connect app.

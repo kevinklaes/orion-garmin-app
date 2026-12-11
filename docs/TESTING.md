@@ -1,7 +1,10 @@
 # Testing the app yourself
 
-A small unit-test suite (`source/PrimarySideTest.mc`) covers the primary
-side logic (see [Unit tests](#unit-tests)). Everything else is still
+A unit-test suite (`source/AuthStateTest.mc`, `source/OrionApiTest.mc`,
+`source/PrimarySideTest.mc`) covers key format, the stored-state
+classifier and migration, error kinds, the 429 retry decision, messages,
+device-id paths, response parsing and the primary side logic (see
+[Unit tests](#unit-tests)). Everything else is still
 verified manually, via the Connect IQ simulator or a real device (Connect IQ
 apps aren't easily unit-testable the way a typical backend service is). The
 README's "Build" section only shows a raw `monkeyc` compile command, not how
@@ -11,12 +14,17 @@ to actually run and click through the app; this doc covers that.
 
 - **Connect IQ SDK** + a developer key (`.der` file) — same ones used for
   building (see [README.md](../README.md#build)).
-- **A real Orion Sleep account** (API key, or a phone number you can
-  receive an OTP text on). The app talks to the real production API at
-  `https://api1.orionbed.com` — there's no mock/sandbox mode. Without real
-  credentials you can still exercise the provisioning screens and error
-  paths (invalid key, wrong OTP), but not the actual device list/control
-  screens, since those need a real Orion account with a paired device.
+- **An Orion API key** for the end-to-end parts. Create one at
+  `docs.orionsleep.com/api-keys`. The key is set **only** in the app's
+  settings: in the Garmin Connect app on a real device, or in the
+  simulator's app-settings editor (File → Edit Persistent Storage → Edit
+  Application.Properties data, field `api_key`). There is no way to type a
+  key on the watch. The app talks to the real production API at
+  `https://api.orionsleep.com`; there's no mock/sandbox mode. Without a
+  real key you can still exercise every provisioning state and the error
+  paths, but not the device list or control screens, which need a real
+  Orion account with a bed. Never paste a real key into a log, bead or
+  commit.
 
 ## Running it in the simulator
 
@@ -29,9 +37,9 @@ Easiest path — VS Code with the Monkey C extension:
    four are declared in `manifest.xml`).
 3. This launches the Connect IQ simulator with the app installed and
    running. The simulator boots to whatever `OrionSleepApp.getInitialView()`
-   resolves to — the provisioning screen if no token is stored yet
-   (`OrionAuth.hasStoredToken()` is false on a fresh simulator profile),
-   otherwise straight to the device list.
+   resolves to — the provisioning screen unless a validated key is stored
+   and still equals the `api_key` setting, otherwise straight to the device
+   list.
 
 Command-line alternative (what's actually being used under the hood, and
 what CI-less verification passes have used so far — see oga-p8a):
@@ -61,41 +69,53 @@ pgrep -f "ConnectIQ.app/Contents/MacOS/simulator" || "$SDK/connectiq" &
 perl -e 'alarm 150; exec @ARGV' "$SDK/monkeydo" bin/OrionSleep-test.prg fenix7 -t
 ```
 
-A passing run ends with `PASSED (passed=9, failed=0, errors=0)`. **Read the
+A passing run ends with `PASSED (passed=24, failed=0, errors=0)`. **Read the
 result from that last output line, not from the exit code**: `monkeydo -t`
 has been seen to exit 1 for passing and failing runs alike. The `perl alarm`
 wrapper stops a hung run after 150 seconds.
 
 The tests never write a property, so the side they expect comes from
 whatever `primary_side` the simulator currently has; they pass with either
-value.
+value. `AuthStateTest.migrationClearsLegacyAndSetsMarker` writes the auth
+Storage keys and puts back whatever it found before it returns. Test keys
+are fake (`os_test_…`).
 
 ## What to actually click through
 
-1. **Provisioning** (`ProvisioningView.mc`, oga-2et) — method picker (API
-   key vs. phone+OTP).
-   - *API key path*: if the simulator's `Application.Properties` already
-     has a key set (via the phone-side settings screen — Connect IQ
-     simulator lets you edit these under Settings for the running app),
-     it validates automatically and skips straight to the device list.
-     Otherwise it prompts for on-device entry — expect this to be painful
-     to type on a round watch face; that's a known, documented UX
-     trade-off (see the bead), not a bug.
-   - *Phone+OTP path*: enter a phone number, triggers a real OTP text via
-     the Orion API, then enter the code on-device (numeric picker, not
-     stored anywhere).
-   - Try an invalid key / wrong OTP code to confirm the distinct error
-     messages actually differ (invalid_api_key vs invalid_code vs
-     cannot_connect) rather than one generic failure.
+1. **Provisioning** (`ProvisioningView.mc`) — one screen, nothing to type.
+   Set `api_key` in the app-settings editor; the screen re-checks on its
+   own when the setting changes (and on SELECT / tap). The console shows
+   `OrionClient: GET /v1/devices (try 1)` for every check that goes to the
+   network.
+   - *First run*: fresh simulator profile, `api_key` empty → "Create an API
+     key at docs.orionsleep.com/api-keys, then paste it…".
+   - *Not a key*: `api_key` = `abc` → "That's not an Orion API key. Keys
+     start with os_…", and **no** `OrionClient: GET` line in the console.
+   - *Upgrade*: seed the Storage a 0.0.2 build left behind (File → Edit
+     Persistent Storage → Edit Application.Storage data):
+     `orion_auth_method` = `otp`, `orion_refresh_token` = any string. Leave
+     `api_key` empty and relaunch → console shows `AuthState: cleared legacy
+     sign-in state, upgrade notice set`, the screen says "Orion Sleep now
+     uses Orion's official API and needs an API key…", and only
+     `orion_upgrade_notice` is left in Storage. Relaunch again: still the
+     upgrade screen until a key validates.
+   - *Key rejected*: `api_key` = `os_test_fake` → "Checking key…", then
+     `GET /v1/devices response 401` and "Your API key expired or was
+     revoked…". With a real key, revoke it at
+     `docs.orionsleep.com/api-keys` while the list is open and refresh: the
+     same screen, not a generic error.
+   - *Signed in*: a real key → "Checking key…", then the device list (or
+     the control view for a single bed). Clearing `api_key` while the list
+     is open goes back to first-run and the glance says "Sign in required".
 2. **Device list** (`DeviceListView.mc`, oga-8m6) — GET `/v1/devices`. If
    your account has exactly one paired device it may auto-select and skip
    straight to control.
 3. **Device control** (`DeviceControlView.mc`, oga-8m6) — per-zone power
-   toggle + temperature adjust. Uses PUT
-   `/v1/devices/{serial_number}/live` — note it's the device's
-   **serial_number**, not an internal UUID, as the path key (a gotcha
-   called out in the REST client bead if anything looks like it's hitting
-   the wrong device).
+   toggle + temperature adjust. Reads `GET /v1/devices/{device_id}` and
+   writes `PUT /v1/devices/{device_id}/zones`, keyed on the device's `id`
+   from the device list (never its serial number). On the full-screen
+   error (turn the simulator's connection off, then open a bed), SELECT or
+   a tap retries the read instead of doing nothing (oga-8eg, oga-x91).
 4. **Multi-device-family check** (oga-p8a, already verified once) — if you
    want to re-check yourself, repeat the above on both a watch target
    (`fenix7` or `venu3`, round screen, 5-button input) and an Edge target
@@ -122,8 +142,10 @@ tap, Back and leaving the view send straight away. Only one request is on
 the wire at a time; "Updating…" shows only while one is.
 
 **Counting sends.** Every update prints
-`OrionClient: PUT /v1/devices/<serial>/live` and every reply prints
-`OrionClient: update_live response <code>` in the simulator console. Each
+`OrionClient: PUT /v1/devices/{id}/zones (try 1)` and every reply prints
+`OrionClient: PUT /v1/devices/{id}/zones response <code>` in the simulator
+console. A 429 prints `OrionClient: 429, retrying in <ms> ms` and a
+`(try 2)` line; at most three tries are sent. Each
 request line should be followed by its response line before the next
 request line. To make sends fail, turn the simulator's connection off in
 its Settings menu. The app talks to the production API, so keep changes to

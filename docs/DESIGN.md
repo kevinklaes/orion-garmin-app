@@ -7,12 +7,12 @@ the implementation beads filed from it.
 
 ## Sources used
 
-- **Orion Sleep API contract**: `home_assistant_orion_integration` repo
-  (`git@github.com:kevinklaes/home-assistant-orion-integration.git`, local
-  checkout `~/Sites/home_assistant_orion_integration/mayor/rig`) —
-  `openapi.yaml` (full surface), `custom_components/orion_sleep/config_flow.py`
-  (real dual-auth flow), `custom_components/orion_sleep/api.py` (real HTTP
-  client, request/response shapes, error handling).
+- **Orion Sleep API contract**: Orion's official API reference at
+  `https://docs.orionsleep.com/api` (authentication, devices, errors, rate
+  limits, list devices, get device state, set zones). Since 0.2.0 this is
+  the only contract the app follows. Before 0.2.0 the app was a port of the
+  `home_assistant_orion_integration` repo's `api.py`, which used an
+  unofficial host and serial-number paths; nothing of that remains.
 - **Connect IQ project-structure precedent**: `GarminMerge` repo
   (`git@github.com:kevinklaes/GarminMerge.git`, local checkout
   `~/Sites/GarminMerge/mayor/rig`) — a real, shipping, store-track Connect IQ
@@ -78,39 +78,82 @@ placeholder circle**, 40×40 — real branded artwork per device-family icon
 size (venu3 wants 70×70, edge840 wants 35×35) is store-publication work, not
 scaffolding; monkeyc auto-scales in the meantime and only warns.
 
-## Auth: dual provisioning paths (mirrors `config_flow.py`)
+## Auth: API key only (0.2.0, oga-xb1p)
 
-Orion's real API supports three sign-in paths (`config_flow.py`
-`async_step_user`); this app supports the two the bead calls for:
+The app signs in with one thing: an Orion API key the user creates at
+`docs.orionsleep.com/api-keys` and pastes into Orion Sleep's settings **in
+the Garmin Connect app**. Keys start with `os_`. Every request sends it as
+`Authorization: Bearer <key>`. There is no other way to get a key into the
+app: no text picker, keyboard, menu or other entry path on the watch.
 
-1. **API key** (`async_step_api_key` / `api.py: get_current_user`) — paste a
-   long-lived key from `app.orionsleep.com/api-keys` (format
-   `os_live_<opaque>`, ~48 chars per `openapi.yaml`'s `POST /v1/api-keys`
-   doc). Validated by `GET /v1/auth/me`; a 401 means invalid/revoked.
-2. **Phone + OTP** (`async_step_phone` → `async_step_verify` /
-   `api.py: request_auth_code` + `verify_auth_code`) — `POST /v1/auth/code`
-   sends a code, `POST /v1/auth/do` (falling back to the legacy
-   `/v1/auth/verify` — `api.py` tries both) verifies it and returns
-   `{access_token, refresh_token, expires_at}`. Phone numbers must be
-   normalized to `1XXXXXXXXXX` (`config_flow.py`'s `_PHONE_RE`); the HA
-   integration does NOT support email for pure API-key-or-phone flows in the
-   sense this bead asks for, so email is out of scope here (phone + API key
-   only, matching the bead description exactly).
+**Why the phone number + one-time code (OTP) sign-in was dropped.**
 
-**Where each piece of auth state lives** (mirrors GarminMerge's
-Storage-vs-Properties split, adapted for Orion's needs):
+- Orion deprecated the code exchange. The official API
+  (`api.orionsleep.com/v1`) accepts only user-created API keys.
+- Typing a ~50-character key on a five-button watch is unusable, so on-device
+  entry is gone too; the settings field in the Garmin Connect app is the
+  only input.
+- A key never refreshes: an expired, revoked or unknown key gets
+  `401 {"error":{"code":"unauthorized"}}`. That removes the whole token
+  refresh path (refresh token, expiry margin, refresh before each call).
 
-| Data | Where | Why |
+**Key format.** `AuthState.normalizeKey()` trims spaces, tabs, CR and LF;
+`AuthState.isWellFormedKey()` requires a non-empty value starting with `os_`
+(case-sensitive). A value that is not well-formed is never sent over the
+network; the screen says "That's not an Orion API key" instead. A
+well-formed key is checked with `GET /v1/devices` (the API has no
+"who am I" call); on 2xx it is stored as the validated key and the fetched
+devices go straight to the device list, so the list does not fetch again.
+
+**Where auth state lives.**
+
+| Data | Where | Notes |
 |---|---|---|
-| API key (optional convenience paste) | `Application.Properties` (`resources/settings/properties.xml`: `api_key`) | Static, user-entered via Garmin Connect Mobile's per-app settings screen — same convention as GarminMerge's `github_token` property. Painful to type on a 5-button watch; phone-side paste is much better UX. |
-| Phone number (optional convenience prefill) | `Application.Properties` (`phone`) | Static, rarely changes. |
-| Active access token / refresh token / expires_at (OTP flow) | `Application.Storage` | Rotates continuously; `Application.Properties` is read-only from device code, so it cannot hold anything the app itself needs to update after a refresh. |
-| Active API key actually in use, auth method flag | `Application.Storage` | Set once validation succeeds, read on every launch — same `Storage.getValue`-preferred-over-`Properties` pattern as `GitHubClient.getToken()`. |
-| OTP verification code | **Nowhere persisted** | Ephemeral, single-use, requested live — always entered on-device in the provisioning flow, never a property. |
+| API key as typed by the user | `Application.Properties` `api_key` (`resources/settings/`) | Set only in the Garmin Connect app; device code reads it and never writes it. A `password` field, `maxLength` 128 (Orion's docs do not state a key length). |
+| Validated key | `Application.Storage` `orion_access_token` | Written after `GET /v1/devices` accepts the key. The same Storage name older builds used, so a 0.0.2 user with an `os_` key keeps working with no rewrite. |
+| Upgrade notice | `Application.Storage` `orion_upgrade_notice` (`true`) | Set by the launch migration; removed when a key validates. |
+| Legacy: `orion_auth_method`, `orion_refresh_token`, `orion_expires_at` | Deleted on launch | Read only by the classifier and deleted by the migration. New code never writes them. |
 
-The on-device provisioning view (follow-up bead) is the authoritative code
-path that calls the API; the phone-side settings fields are an optional
-prefill/shortcut, not a separate implementation.
+**Launch migration** (`AuthState.migrateOnLaunch()`, first thing in
+`OrionSleepApp.getInitialView()`, never in the glance). A pure classifier,
+`AuthState.classify(method, accessToken, refreshToken, expiresAt)`, sorts
+stored state into:
+
+- `clean`: nothing stored (an upgrade notice alone is still `clean`);
+- `current`: a stored key starting with `os_` and no legacy state (a
+  leftover method `api_key` next to it is fine);
+- `legacy`: method `otp`, any refresh token or expiry value, or a stored key
+  that does not start with `os_`.
+
+`legacy` deletes all stored auth state and sets the upgrade notice; `clean`
+and `current` change nothing. The notice keeps the provisioning screen on
+its **upgrade** variant (instead of **first-run**) across launches until a
+key validates.
+
+**Routing.** A validated key that still equals the trimmed `api_key`
+setting goes straight to the device list. Anything else opens the
+provisioning screen, which checks the setting at once.
+
+**Settings changes.** `OrionSleepApp.onSettingsChanged()` hands the change
+to the visible provisioning screen (it registers itself with the app), so a
+newly pasted key is picked up without pressing anything. While the list or
+control view is open, `AuthState.settingsChangeAction()` decides: the same
+key (for example only `primary_side` changed) does nothing; an empty setting
+clears the stored key and shows first-run (this is how a user signs out);
+any other value opens the provisioning screen to check or explain it.
+
+**Key rejected.** A 401 from any call made with the stored key (device
+list, per-row state, control read or write) clears the stored key and shows
+the provisioning screen in its **key-rejected** state ("Your API key expired
+or was revoked…"), never the generic error screen. There is no on-device
+sign-out: the key would come straight back from the setting. To sign out,
+clear the key in the Garmin Connect app and delete it at
+`docs.orionsleep.com/api-keys`.
+
+**Glance.** `AuthState.hasUsableStoredKey()` (Storage only, no network,
+`Toybox.Lang` + `Toybox.Application` only) is true only for a `current`
+store, so a 0.0.2 user who has not opened the app since updating sees
+"Sign in required".
 
 ## Primary side setting
 
@@ -133,38 +176,78 @@ own. The `primary_side` setting picks the zone the control view opens on.
 - **Reuse**: the helper uses only `Lang` and `Application`, so the glance
   feature (oga-6bf) can call the same helper to show the primary side.
 
-## Token refresh vs. Background Service
+## No Background Service
 
-`api.py`'s `ensure_valid_token()` is called before every authenticated
-request and refreshes synchronously if the token is expired/near-expiry;
-API keys skip this (long-lived, no refresh flow — a revoked key just 401s).
-Connect IQ's `Toybox.Background` API exists for periodic low-power sync
-(temporal/geofence/service-triggered), but adopting it here would mean an
-extra manifest permission, a second execution context with a much smaller
-API surface, and store-review scrutiny for battery impact — for a "check
-bed status, maybe flip it on" app, none of that buys anything a user will
-notice. **Decision: no Background Service.** Mirror `api.py` exactly:
-refresh-on-demand, checked immediately before each authenticated call,
-using the same margin-based expiry check (`_token_expired`). Re-auth-on-
-launch is sufficient because every screen in this app already makes a live
-network call when opened (there is no passive/ambient mode to keep fresh).
+API keys do not expire on a schedule and need no refresh, so there is
+nothing to keep fresh in the background. Every screen makes a live call
+when it opens. **Decision: no Background Service** (no extra permission, no
+second execution context, no battery cost). The glance temperature work
+(oga-6bf) may revisit this; `AuthState` and `OrionApi` use only
+`Toybox.Lang` and `Toybox.Application`, so a background service could link
+them.
 
-## Canonical control endpoints (from `api.py` / `openapi.yaml`)
+## Official API endpoints and error policy
 
-- `GET /v1/devices` — list paired toppers (id, `serial_number`, name, zones,
-  `temperature_range`, `temperature_scale`).
-- `GET /v1/devices/{serial_number}/live` — current zone on/off + temp.
-  **Path uses `serial_number`, not the device's UUID `id`** — using the UUID
-  returns `403`. This is the single easiest mistake to make porting `api.py`
-  to Monkey C; call it out loudly in the REST client bead.
-- `PUT /v1/devices/{serial_number}/live` (`update_live_device_zones`) — the
-  canonical bulk power/temp control primitive: `{"zones": [{"id": "zone_a",
-  "on": true, "temp": 20.5}, ...]}`.
-- `PUT /v1/devices/{serial_number}/live/zones/{zoneId}` — single-zone
-  variant, useful for one zone's power toggle without resending the other.
+Base `https://api.orionsleep.com` (one constant, `OrionApi.BASE_URL`),
+paths under `/v1`, JSON, temperatures in °C. Devices are addressed by the
+`id` from the device list, **never** by `serial_number` (display only).
+Unknown fields are ignored.
 
-These two endpoints are the MVP: **device list + per-zone power on/off and
-temperature**, per the bead's "at minimum" instruction.
+| Call | Endpoint | Used by |
+|---|---|---|
+| List devices (also validates a key) | `GET /v1/devices` → `{"devices":[…], "shared_with":[…]}` | provisioning check, device list |
+| Device state | `GET /v1/devices/{device_id}` → `zones[] {id, temp, on}` (plus `status`, `water_fill`, ignored for now) | device list row glyphs, control view |
+| Set zones | `PUT /v1/devices/{device_id}/zones` with `{"zones":[{"id", "temp"?, "on"?}]}` → `{"success", "zones":[…]}` | control view |
+
+Power stays the per-zone `on` flag; there is no whole-device power call.
+The control view still sends one zone per request after the ~1 s quiet
+period (oga-23f) and parses the reply's zones exactly like a state read.
+
+**Errors.** The API answers `{"error":{"code","message"}}`. The pure
+`OrionApi.classifyError(status, body)` returns a kind and prefers a known
+`error.code` over the status; it never reads `error.message`:
+`unauthorized` (401), `forbidden` (403), `rate_limited` (429), `unavailable`
+(503), `invalid` (400), `not_found` (404), `conflict` (409), `internal` (500
+and other 5xx), `network` (negative Connect IQ codes such as `-104` no
+connection, `-300` timeout), `bad_response` (a 2xx without a usable body, or
+Connect IQ `-400`…`-403`: a response arrived but could not be processed) and
+`other`. Views get an `OrionError` (kind + message) and never see a status
+or a body.
+
+| Kind | What the user sees |
+|---|---|
+| `unauthorized` | the key-rejected screen |
+| `forbidden` | "Your Orion account isn't allowed to do that on this bed." |
+| `rate_limited` | "Too many requests to Orion. Wait a minute and try again." (or "Wait N s" when known) |
+| `unavailable` | "Orion's service is unavailable. Try again later." |
+| `network` | "No connection. Check Bluetooth and the Garmin Connect app." |
+| anything else | "Something went wrong (HTTP <code>). Try again." |
+
+**Rate limit and retries.** Orion allows 120 requests per minute per
+account, shared by all its keys. A 429 is retried automatically by
+`OrionClient`, at most **3 tries in total** for one logical call. Connect IQ
+does not expose response headers, so `Retry-After` cannot be read on the
+device, and the documented 429 body has no wait field; the client waits
+2 s, then 4 s (or a body `retry_after` if Orion ever adds one, giving up at
+once when that asks for more than 10 s). The decision is the pure
+`OrionApi.retryDelayMs()`. The retry `Timer` exists only while a retry is
+scheduled (the control view already owns one timer). Nothing else is
+retried automatically: a 503 is shown and the user retries.
+
+**Cancelling.** An in-flight request cannot be aborted on Connect IQ. Each
+call carries a generation number as `:context`; a new call or `cancel()`
+bumps it and the stale reply is dropped. Views cancel in `onHide()`; the
+control view first hands any waiting temperature batch to the network.
+
+## Backend seam (for oga-2cx)
+
+Views reach the API only through `OrionBackend` (`setKey`, `listDevices`,
+`getDeviceState(deviceId)`, `setZones(deviceId, zones)`, `cancel`), whose
+callbacks are `(result, OrionError or Null)`. Results are normalised shapes:
+the device list is an array of device dictionaries (`id`, `name`, `zones`,
+`temperature_range`), state and the zones reply are a dictionary with
+`zones[] {id, temp, on}`. A second backend (Ember & Tide, oga-2cx) can
+implement the same surface; no backend-selection setting exists yet.
 
 ### Explicitly deferred (not MVP, filed as lower-priority follow-ups)
 
@@ -181,36 +264,29 @@ None of these are needed for "control the bed from your wrist/handlebars";
 they're genuinely separable features the bead flagged as "worth exposing"
 during design, not core control.
 
-## Screens (follow-up beads implement these; scaffolding has only a
-placeholder `StatusView`)
+## Screens
 
-1. **Provisioning/auth view** — method picker (API key / phone+OTP) →
-   API-key entry-or-detected-from-Properties, or phone entry (prefillable
-   from Properties) → on-device OTP code entry → success/error, modeled
-   directly on `config_flow.py`'s state machine and GarminMerge's
-   `OAuthView`/`OAuthDelegate` structure (state field + `onUpdate` rendering
-   per state + `BehaviorDelegate` for retry/cancel/confirm).
-2. **Device list view** — one row per paired topper (name, model, quick
-   on/off glyph), `GET /v1/devices`. If exactly one device, this bead's
-   control-UI implementer may choose to skip straight to device control
-   (still list-view-shaped code, just auto-selecting index 0) — a UX call,
-   not a hard requirement here.
-3. **Device control view** — per zone: power toggle + temperature
-   (+/- adjust via UP/DOWN or touch, matching each device's actual input
-   affordances), `GET`/`PUT .../live`. Confirmation before a destructive
-   power-off is optional (GarminMerge requires confirmation for merge/
-   request-changes since those are hard-to-undo GitHub actions; toggling a
-   bed on/off is not, so a confirmation step is not required by this
-   design, but Menu-based settings like GarminMerge's auth menu are a
-   reasonable place for "sign out"/"re-authenticate").
+1. **Provisioning** (`ProvisioningView.mc`) — one screen, nothing to type.
+   States: first-run, upgrade, not-a-key, checking, key-rejected, error
+   (see "Auth: API key only"). It re-reads the setting on first show, on a
+   settings change and on SELECT / ENTER / START / LAP / tap; BACK exits.
+   Text is word-wrapped to the screen (the chord on round screens), with
+   shorter copy and no title on small screens.
+2. **Device list** (`DeviceListView.mc`) — one row per bed (name, model,
+   on/off glyph from a per-row state read), `GET /v1/devices`. A single
+   device opens its control view directly. MENU, START and LAP refresh;
+   there is no menu and no sign-out.
+3. **Device control** (`DeviceControlView.mc`) — per zone: power toggle and
+   temperature (UP/DOWN or swipe), zone switch by swipe; opens on the
+   primary side. On the full-screen error, SELECT / ENTER / tap retry the
+   read (oga-8eg, oga-x91); otherwise they toggle power.
 
 ## Store publication
 
 Same shape as GarminMerge's `docs/STORE_PUBLICATION.md` + `PRIVACY.md`:
-`Communications` is the only permission needed (already justified —
-`makeWebRequest` to the Orion REST API); a privacy policy is required
-because the app handles account credentials (API key/OTP token) and bed
-state. See [docs/STORE_PUBLICATION.md](STORE_PUBLICATION.md) (pre-flight
+`Communications` is the only permission needed (`makeWebRequest` to
+`api.orionsleep.com`); a privacy policy is required because the app handles
+an account credential (the Orion API key) and bed state. See [docs/STORE_PUBLICATION.md](STORE_PUBLICATION.md) (pre-flight
 checklist + drafted listing copy) and [PRIVACY.md](../PRIVACY.md) (privacy
 policy), drafted in oga-qiv now that the control UI (oga-8m6) is real.
 Screenshots still block on multi-device-family verification (oga-p8a).
@@ -219,7 +295,7 @@ Screenshots still block on multi-device-family verification (oga-p8a).
 
 See the bead list recorded on oga-fsf's notes/design fields and the beads
 themselves (`oga-` prefix) for the concrete, decomposed follow-up work:
-REST client module, on-device storage/token handling, provisioning/auth UI,
+REST client module, on-device key storage, provisioning UI,
 device list + control UI, multi-device-family testing, store-publication
 prep, and the three explicitly-deferred stretch features (away mode,
 schedule offsets, insights display).

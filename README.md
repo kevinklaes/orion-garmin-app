@@ -6,26 +6,35 @@ on/off and set zone temperature — from a Garmin watch or Edge bike computer.
 
 ## Status
 
-Core app complete: provisioning (API key or phone+OTP), device list, and
-device control (power/temperature) all implemented and verified across
-both watch and Edge device families. Remaining work is 3 optional stretch
-features (away-mode toggle, sleep insights display, schedule temperature
--offset sliders — see `bd list`) and store submission
+Core app complete: sign-in with an Orion API key, device list, and device
+control (power/temperature) on Orion's official API
+(`api.orionsleep.com`, since 0.2.0), verified across both watch and Edge
+device families. Remaining work is 3 optional stretch features (away-mode
+toggle, sleep insights display, schedule temperature-offset sliders — see
+`bd list`) and store submission
 ([docs/STORE_PUBLICATION.md](docs/STORE_PUBLICATION.md)).
 
-- `manifest.xml` / `monkey.jungle` — Device App (`type="watch-app"`) targeting
-  both watch (`fenix7`, `venu3`) and Edge (`edge840`, `edge1040`) product
-  families.
-- `source/OrionSleepApp.mc` — app entry point, routes to provisioning or
-  device list based on `OrionAuth.hasStoredToken()`.
+**Signing in.** Create an API key at `docs.orionsleep.com/api-keys`, then
+paste it into Orion Sleep's settings **in the Garmin Connect app**. That is
+the only place to set the key: the watch has no way to type one. Keys start
+with `os_`. To sign out, clear the key there and delete it at
+`docs.orionsleep.com/api-keys`.
+
+- `manifest.xml` / `monkey.jungle` — Device App (`type="watch-app"`) for
+  watch and Edge products.
+- `source/OrionSleepApp.mc` — app entry: runs the stored-auth migration,
+  routes to provisioning or the device list, handles settings changes.
 - `source/ProvisioningView.mc`, `source/DeviceListView.mc`,
-  `source/DeviceControlView.mc` — the three real screens.
-- `source/OrionClient.mc` — REST client against the live Orion Sleep API.
-- `source/OrionAuth.mc` — on-device token storage + refresh.
-- `resources/settings/` — `api_key` and `phone` fields (phone-side settings
-  convenience; the actual OTP verification code is always entered on-device,
-  never stored as a static property), plus `primary_side`, the side of the
-  bed (A or B) the app opens on.
+  `source/DeviceControlView.mc` — the three screens.
+- `source/OrionBackend.mc` — the one class the views call (the seam for a
+  second backend).
+- `source/OrionClient.mc` — HTTP client for the official Orion API.
+- `source/OrionApi.mc` — pure API pieces: base URL, device-id paths, error
+  kinds, 429 retry decision, messages, parsing.
+- `source/AuthState.mc` — key format, stored-state classifier, launch
+  migration, Storage accessors.
+- `resources/settings/` — `api_key` (set only from the Garmin Connect app)
+  and `primary_side`, the side of the bed (A or B) the app opens on.
 
 See [docs/DESIGN.md](docs/DESIGN.md) for the full design and
 [docs/TESTING.md](docs/TESTING.md) for how to actually run and click
@@ -86,15 +95,27 @@ the release asset.
 ## Project layout
 
 ```
-manifest.xml           # Device App, watch + Edge products, Communications permission
+manifest.xml            # Device App, watch + Edge products, Communications permission
 monkey.jungle
 source/
-  OrionSleepApp.mc      # App entry, getInitialView (placeholder StatusView for now)
-  StatusView.mc         # Placeholder screen — real screens are follow-up beads
+  OrionSleepApp.mc       # App entry, migration, routing, navigation helpers
+  ProvisioningView.mc    # Key from settings only: first-run / upgrade / not-a-key / key-rejected
+  DeviceListView.mc      # GET /v1/devices
+  DeviceControlView.mc   # GET /v1/devices/{id}, PUT /v1/devices/{id}/zones
+  OrionGlanceView.mc     # Glance: "Tap to control" / "Sign in required"
+  OrionBackend.mc        # Seam the views use
+  OrionClient.mc         # HTTP layer, 429 retry, stale-reply dropping
+  OrionApi.mc            # Pure: URL, paths, error kinds, retry, messages, parsing
+  AuthState.mc           # Pure + Storage: key format, classifier, migration
+  DeviceModel.mc         # Device and zone models, primary side
+  AuthStateTest.mc       # (:test) unit tests
+  OrionApiTest.mc        # (:test) unit tests
+  PrimarySideTest.mc     # (:test) unit tests
 resources/
   strings/ strings.xml
-  drawables/            # Placeholder launcher icon — replace before store submission
-  settings/ properties.xml + settings.xml   # api_key / phone convenience fields
+  settings/ properties.xml + settings.xml   # api_key, primary_side
 docs/
-  DESIGN.md             # Full design doc from oga-fsf
+  DESIGN.md             # Design, auth, API and error policy
+  TESTING.md            # Simulator and unit-test how-to
+  STORE_PUBLICATION.md  # Store checklist and listing copy
 ```
