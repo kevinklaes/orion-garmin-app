@@ -1,5 +1,17 @@
 name: Lint actions
 
+# Lints the workflows themselves with two reusable workflows from
+# kevinklaes/shared-actions (pinned by tag): zizmor over the whole checkout,
+# and the actions.lock check. After editing any workflow, run
+# `gh actions-lock` from the repository root and commit the workflow together
+# with actions.lock, or the actions-lock job fails.
+#
+# Both jobs run where the repo variable CI_RUNS_ON points. Reference
+# shared-actions by the short kevinklaes/shared-actions/... name, never an
+# absolute https://... URL: Forgejo refuses a URL to another instance and
+# then runs nothing from this file. v1.4.0 is the first tag whose workflows
+# load on Forgejo (offline zizmor and offline lock check there).
+
 on:
   pull_request:
   push:
@@ -9,11 +21,15 @@ permissions: {}
 
 jobs:
   zizmor:
-    uses: kevinklaes/shared-actions/.github/workflows/action-security-check.yml@v1.0.1
+    uses: kevinklaes/shared-actions/.github/workflows/action-security-check.yml@v1.4.0
     permissions:
       contents: read
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON }}
 
   actions-lock:
-    uses: kevinklaes/shared-actions/.github/workflows/actions-lock-check.yml@v1.0.1
+    uses: kevinklaes/shared-actions/.github/workflows/actions-lock-check.yml@v1.4.0
     permissions:
       contents: read
+    with:
+      runs-on: ${{ vars.CI_RUNS_ON }}

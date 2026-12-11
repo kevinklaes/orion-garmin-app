@@ -5,6 +5,7 @@ gen/
 *.iq
 *.jungle.out
 export/
+ciq-sdk/
 
 # IDE / OS
 .DS_Store
